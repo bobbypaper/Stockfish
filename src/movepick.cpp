@@ -26,6 +26,13 @@
 #include "misc.h"
 #include "position.h"
 
+// On x86 with popcnt, MoveSorter counts the lanes of a compare with movemask
+#if defined(__GNUC__) && defined(USE_SSE2) && defined(USE_POPCNT) && !defined(USE_AVX512) \
+  && (defined(__x86_64__) || defined(__i386__))
+    #include <immintrin.h>
+    #define USE_MOVEMASK_RANK
+#endif
+
 namespace Stockfish {
 
 enum Stages : i8 {
@@ -98,6 +105,17 @@ struct MoveSorter {
     #endif
     static constexpr int LANES = sizeof(Vec) / sizeof(int);
 
+    #ifdef USE_MOVEMASK_RANK
+    // Number of lanes set in a compare result
+    static int lanes_set(Vec mask) {
+        #ifdef USE_AVX2
+        return popcount(u32(_mm256_movemask_ps(_mm256_castsi256_ps(__m256i(mask)))));
+        #else
+        return popcount(u32(_mm_movemask_ps(_mm_castsi128_ps(__m128i(mask)))));
+        #endif
+    }
+    #endif
+
     int     values[MAX_ELEMENTS];
     ExtMove moves[MAX_ELEMENTS];
 
@@ -120,16 +138,22 @@ struct MoveSorter {
 
         for (int i = 0; i < n; ++i)
         {
-            const int v     = values[i];
-            Vec       above = {};
+            const int v    = values[i];
+            int       rank = 0;
 
             assert(v > std::numeric_limits<int>::min());
+    #ifdef USE_MOVEMASK_RANK
+            for (int k = 0; k < CHUNKS; ++k)
+                rank += lanes_set(Vec(vals[k] > v + Vec(index[k] < i)));
+    #else
+            Vec above = {};
+
             for (int k = 0; k < CHUNKS; ++k)
                 above -= Vec(vals[k] > v + Vec(index[k] < i));
 
-            int rank = 0;
             for (int l = 0; l < LANES; ++l)
                 rank += above[l];
+    #endif
 
             dst[rank] = moves[i];
         }
