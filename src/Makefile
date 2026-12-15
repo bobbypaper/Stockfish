@@ -723,6 +723,17 @@ ifeq ($(optimize),yes)
 
 	CXXFLAGS += -O3 -funroll-loops -fno-stack-protector
 
+	# Most distros build position independent executables by default,
+	# which adds instructions to the accesses to global tables.
+	ifeq ($(TARGET_KERNEL)+$(target_windows)+$(sanitize),Linux++none)
+	ifneq ($(OS),Android)
+	ifneq ($(arch),wasm32)
+		CXXFLAGS += -fno-pie
+		LDFLAGS += -no-pie
+	endif
+	endif
+	endif
+
 	ifeq ($(comp),gcc)
 		ifeq ($(OS), Android)
 			CXXFLAGS += -fno-gcse -mthumb -march=armv7-a -mfloat-abi=softfp
