@@ -261,6 +261,7 @@ class AffineTransformSparseInput {
 
         #ifdef FIX_GCC15_MISOPTIMIZATION
             asm("" : "+r"(base_addr), "+r"(weights_base));  // opt barrier
+            #undef FIX_GCC15_MISOPTIMIZATION
         #endif
 
         #if defined(USE_AVXVNNI)
@@ -338,22 +339,26 @@ class AffineTransformSparseInput {
                 }
             }
         #else
-            while (bits)
-            {
-                isize       i          = pop_lsb(bits);
-                const auto* input_addr = base_addr + i * sizeof(i32);
-                auto        col =
-                  reinterpret_cast<const invec_t*>(&weights_base[i * OutputDimensions * ChunkSize]);
-
-            #ifdef FIX_GCC15_MISOPTIMIZATION
-                asm("" : "+r"(col), "+r"(input_addr));
-                #undef FIX_GCC15_MISOPTIMIZATION
+            #if defined(USE_SSSE3) && defined(__GNUC__) && !defined(__clang__)
+            // GCC on x86 also elides base_addr and weights_base and redoes the
+            // indexing arithmetic for every chunk, so force these pointers here too.
+            asm("" : "+r"(base_addr), "+r"(weights_base));  // opt barrier
             #endif
 
-                const invec_t in = vec_load_32(input_addr);
-                UNROLLED_FOR (IndexType l = 0; l < NumAccums; ++l)
-                    vec_add_dpbusd_32(acc[l], in, col[l]);
-            }
+            // Clearing the lowest bit last lets the loop branch reuse its flags
+            if (bits)
+                do
+                {
+                    const isize   i   = lsb(bits);
+                    const invec_t in  = vec_load_32(base_addr + i * sizeof(i32));
+                    const auto    col = reinterpret_cast<const invec_t*>(
+                      &weights_base[i * OutputDimensions * ChunkSize]);
+
+                    UNROLLED_FOR (IndexType l = 0; l < NumAccums; ++l)
+                        vec_add_dpbusd_32(acc[l], in, col[l]);
+
+                    bits &= bits - 1;
+                } while (bits);
         #endif
         }
 
