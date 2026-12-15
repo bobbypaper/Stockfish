@@ -1070,10 +1070,12 @@ void Position::do_move(Move m, bool givesCheck, Dirties& dirties, const SharedHi
     if (history)
     {
         prefetch(&history->pawn_entry(*this)[pc][to]);
-        prefetch(&history->pawn_correction_entry(*this));
-        prefetch(&history->minor_piece_correction_entry(*this));
-        prefetch(&history->nonpawn_correction_entry<WHITE>(*this));
-        prefetch(&history->nonpawn_correction_entry<BLACK>(*this));
+        // The bundles are not cache-line aligned, so prefetch the field that
+        // correction_value() reads, not the start of the bundle.
+        prefetch(&history->pawn_correction_entry(*this).pawn[bool(pieces(QUEEN))]);
+        prefetch(&history->minor_piece_correction_entry(*this).minor);
+        prefetch(&history->nonpawn_correction_entry<WHITE>(*this).nonPawnWhite);
+        prefetch(&history->nonpawn_correction_entry<BLACK>(*this).nonPawnBlack);
     }
 
     // Move the piece. The tricky Chess960 castling is handled earlier
