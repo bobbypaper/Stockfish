@@ -98,14 +98,18 @@ static constexpr Piece Pieces[] = {W_PAWN, W_KNIGHT, W_BISHOP, W_ROOK, W_QUEEN, 
 // Pack pieces into nibbles: lower half of the board to even nibbles, upper half to odd nibbles
 inline std::array<u8, 32> pack_pieces(const std::array<Piece, SQUARE_NB>& arr) {
     std::array<u8, 32> p;
-    for (int k = 0; k < 32; k += 8)
+    u64                packed[4];
+
+    // Gather the words locally, because gcc doesn't vectorize a loop that writes
+    // with memcpy into p at a variable offset when _FORTIFY_SOURCE=3 is in effect.
+    for (int k = 0; k < 4; ++k)
     {
         u64 a, b;
-        memcpy(&a, &arr[k], 8);
-        memcpy(&b, &arr[k + 32], 8);
-        a |= b << 4;
-        memcpy(&p[k], &a, 8);
+        memcpy(&a, &arr[8 * k], 8);
+        memcpy(&b, &arr[8 * k + 32], 8);
+        packed[k] = a | b << 4;
     }
+    memcpy(&p, packed, 32);
     return p;
 }
 
