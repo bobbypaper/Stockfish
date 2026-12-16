@@ -895,7 +895,6 @@ void Position::do_move(Move m, bool givesCheck, Dirties& dirties, const SharedHi
     st->repWindow = std::min(st->repWindow + 1, MAX_HIST - 1);
 
     auto& dpps = dirties.dirtyPawnPairs;
-    auto& dts  = dirties.dirtyThreats;
     auto& dp   = dirties.dirtyPiece;
 
     dpps.before[WHITE] = pieces(WHITE, PAWN);
@@ -923,7 +922,7 @@ void Position::do_move(Move m, bool givesCheck, Dirties& dirties, const SharedHi
         assert(captured == make_piece(us, ROOK));
 
         Square rfrom, rto;
-        do_castling<true>(us, from, to, rfrom, rto, &dts, &dp);
+        do_castling<true>(us, from, to, rfrom, rto, &dp);
 
         k ^= Zobrist::psq[captured][rfrom] ^ Zobrist::psq[captured][rto];
         st->nonPawnKey[us] ^= Zobrist::psq[captured][rfrom] ^ Zobrist::psq[captured][rto];
@@ -948,7 +947,7 @@ void Position::do_move(Move m, bool givesCheck, Dirties& dirties, const SharedHi
                 assert(piece_on(capsq) == make_piece(them, PAWN));
 
                 // Update board and piece lists in ep case, normal captures are updated later
-                remove_piece(capsq, &dts);
+                remove_piece(capsq);
             }
 
             st->pawnKey ^= Zobrist::psq[captured][capsq];
@@ -1083,15 +1082,15 @@ void Position::do_move(Move m, bool givesCheck, Dirties& dirties, const SharedHi
 
         if (captured && m.type_of() != EN_PASSANT)
         {
-            remove_piece(from, &dts);
-            swap_piece(to, toPc, &dts);
+            remove_piece(from);
+            swap_piece(to, toPc);
         }
         else if (pc == toPc)
-            move_piece(from, to, &dts);
+            move_piece(from, to);
         else
         {
-            remove_piece(from, &dts);
-            put_piece(toPc, to, &dts);
+            remove_piece(from);
+            put_piece(toPc, to);
         }
     }
 
@@ -1207,10 +1206,10 @@ inline void add_dirty_threat(DirtyThreats* const dts,
 // Given a DirtyThreat template and bit offsets to insert the piece type and square, write the threats
 // present at the given bitboard.
 template<int SqShift, int PcShift>
-void write_multiple_dirties(const Position& p,
-                            Bitboard        mask,
-                            DirtyThreat     dt_template,
-                            DirtyThreats*   dts) {
+void write_multiple_dirties(const Board&  p,
+                            Bitboard      mask,
+                            DirtyThreat   dt_template,
+                            DirtyThreats* dts) {
     static_assert(sizeof(DirtyThreat) == 4);
 
     const __m512i board    = _mm512_loadu_si512(p.piece_array().data());
@@ -1243,12 +1242,12 @@ constexpr bool can_slider_threat(Piece pc, Piece slider) {
 }
 
 template<bool ComputeRay>
-void Position::update_piece_threats(Piece               pc,
-                                    bool                putPiece,
-                                    Square              s,
-                                    DirtyThreats* const dts,
-                                    // Silence spurious warning on GCC 10
-                                    [[maybe_unused]] Bitboard noRaysContaining) const {
+void Board::update_piece_threats(Piece               pc,
+                                 bool                putPiece,
+                                 Square              s,
+                                 DirtyThreats* const dts,
+                                 // Silence spurious warning on GCC 10
+                                 [[maybe_unused]] Bitboard noRaysContaining) const {
     const Bitboard occupied         = pieces();
     const auto [bAttacks, rAttacks] = both_attacks_bb(s, occupied);
     const Bitboard  sliderAttacks   = bAttacks | rAttacks;
@@ -1341,6 +1340,73 @@ void Position::update_piece_threats(Piece               pc,
 #endif
 }
 
+// Takes back the move described by dp and appends the threats that the move
+// changed to dts. They are found by going through the board changes made by
+// Position::do_move() in reverse: a threat that the move set up is recorded
+// before the piece leaves its square again, and a threat that the move removed
+// is recorded once the piece is back on its square.
+void Board::undo_dirty_piece(const DirtyPiece& dp, DirtyThreats& dts) {
+
+    const bool promotion = dp.to == SQ_NONE;
+
+    // Castling: remove both pieces first since squares could overlap in Chess960
+    if (dp.add_sq != SQ_NONE && !promotion)
+    {
+        update_piece_threats(dp.add_pc, true, dp.add_sq, &dts);
+        remove_piece(dp.add_sq);
+
+        update_piece_threats(dp.pc, true, dp.to, &dts);
+        remove_piece(dp.to);
+
+        put_piece(dp.remove_pc, dp.remove_sq);
+        update_piece_threats(dp.remove_pc, false, dp.remove_sq, &dts);
+
+        put_piece(dp.pc, dp.from);
+        update_piece_threats(dp.pc, false, dp.from, &dts);
+
+        return;
+    }
+
+    const Square to = promotion ? dp.add_sq : dp.to;
+
+    if (dp.remove_sq == to)  // Capture, also when promoting
+    {
+        update_piece_threats<false>(piece_on(to), true, to, &dts);
+        remove_piece(to);
+
+        update_piece_threats<false>(dp.remove_pc, false, to, &dts);
+        put_piece(dp.remove_pc, to);
+
+        put_piece(dp.pc, dp.from);
+        update_piece_threats(dp.pc, false, dp.from, &dts);
+
+        return;
+    }
+
+    if (promotion)
+    {
+        update_piece_threats(dp.add_pc, true, to, &dts);
+        remove_piece(to);
+
+        put_piece(dp.pc, dp.from);
+        update_piece_threats(dp.pc, false, dp.from, &dts);
+
+        return;
+    }
+
+    const Bitboard fromTo = dp.from | to;
+
+    update_piece_threats(dp.pc, true, to, &dts, fromTo);
+    move_piece(to, dp.from);
+    update_piece_threats(dp.pc, false, dp.from, &dts, fromTo);
+
+    if (dp.remove_sq != SQ_NONE)  // En passant
+    {
+        put_piece(dp.remove_pc, dp.remove_sq);
+        update_piece_threats(dp.remove_pc, false, dp.remove_sq, &dts);
+    }
+}
+
 Key Position::prefetch_key(Move m) const {
     Square from     = m.from_sq();
     Square to       = m.to_sq();
@@ -1364,7 +1430,6 @@ void Position::do_castling(Color                              us,
                            Square&                            to,
                            Square&                            rfrom,
                            Square&                            rto,
-                           DirtyThreats* const                dts,
                            [[maybe_unused]] DirtyPiece* const dp) {
 
     bool kingSide = to > from;
@@ -1383,10 +1448,10 @@ void Position::do_castling(Color                              us,
     }
 
     // Remove both pieces first since squares could overlap in Chess960
-    remove_piece(Do ? from : to, dts);
-    remove_piece(Do ? rfrom : rto, dts);
-    put_piece(make_piece(us, KING), Do ? to : from, dts);
-    put_piece(make_piece(us, ROOK), Do ? rto : rfrom, dts);
+    remove_piece(Do ? from : to);
+    remove_piece(Do ? rfrom : rto);
+    put_piece(make_piece(us, KING), Do ? to : from);
+    put_piece(make_piece(us, ROOK), Do ? rto : rfrom);
 }
 
 

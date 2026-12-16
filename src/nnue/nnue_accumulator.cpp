@@ -72,6 +72,7 @@ void AccumulatorStack::reset() noexcept {
     new (&accumulators[0].dirtyThreats) DirtyThreats;
     new (&accumulators[0].dirtyPawnPairs) DirtyPawnPairs;
     accumulators[0].computed.fill(false);
+    accumulators[0].threatsPending = false;
     size = 1;
 }
 
@@ -79,8 +80,8 @@ Dirties& AccumulatorStack::push(const Position& pos) noexcept {
     assert(size < MaxSize);
     auto& st = accumulators[size];
     st.computed.fill(false);
-    st.blockBefore = PSQFeatureSet::block_state(pos);
-    new (&st.dirtyThreats) DirtyThreats;
+    st.blockBefore    = PSQFeatureSet::block_state(pos);
+    st.threatsPending = true;
     new (&st.dirtyPawnPairs) DirtyPawnPairs;
     size++;
     return st;
@@ -91,12 +92,41 @@ void AccumulatorStack::pop() noexcept {
     size--;
 }
 
+// Position::do_move() does not track which threats a move changes, since many
+// states are popped before their accumulators are ever updated. The threats
+// changed by the moves leading to the states from begin on are computed here
+// instead, by taking the moves back on a copy of the board.
+void AccumulatorStack::compute_dirty_threats(const Position& pos, usize begin) noexcept {
+
+    while (begin < size && !accumulators[begin].threatsPending)
+        ++begin;
+
+    if (begin == size)
+        return;
+
+    Board board = pos;
+
+    for (usize i = size; i-- > begin;)
+    {
+        auto& state = accumulators[i];
+
+        // The few states above the first pending one that already have their
+        // threats are simply computed again.
+        new (&state.dirtyThreats) DirtyThreats;
+        board.undo_dirty_piece(state.dirtyPiece, state.dirtyThreats);
+        state.threatsPending = false;
+    }
+}
+
 void AccumulatorStack::evaluate(const Position&           pos,
                                 const FeatureTransformer& featureTransformer,
                                 // Silence spurious warning on GCC 10
                                 [[maybe_unused]] AccumulatorCaches& cache) noexcept {
     const usize last_white = find_last_usable_accumulator(WHITE, pos);
     const usize last_black = find_last_usable_accumulator(BLACK, pos);
+
+    // All the states after the last usable ones will be updated
+    compute_dirty_threats(pos, std::min(last_white, last_black) + 1);
 
     if (accumulators[last_white].computed[WHITE] && accumulators[last_black].computed[BLACK])
         forward_update_incremental_both(pos, featureTransformer, last_white, last_black);
@@ -673,6 +703,7 @@ void update_accumulator_incremental(Color                     perspective,
 
     assert(computed.computed[perspective]);
     assert(!target_state.computed[perspective]);
+    assert(!(Forward ? target_state : computed).threatsPending);
 
     // The size must be enough to contain the largest possible update.
     // That might depend on the feature set and generally relies on the
@@ -724,6 +755,7 @@ void update_accumulator_incremental_both(const FeatureTransformer& featureTransf
     assert(computed.computed[BLACK]);
     assert(!target_state.computed[WHITE]);
     assert(!target_state.computed[BLACK]);
+    assert(!target_state.threatsPending);
 
     PSQFeatureSet::IndexList    psq_removed[COLOR_NB], psq_added[COLOR_NB];
     ThreatFeatureSet::IndexList thr_removed[COLOR_NB], thr_added[COLOR_NB];
@@ -988,8 +1020,11 @@ bool AccumulatorStack::try_hybrid_update(Color                     perspective,
         if (!accumulators[begin].computed[perspective])
             return false;
 
+        compute_dirty_threats(pos, begin + 1);
         forward_update_incremental(perspective, oldKsq, oldBlock, featureTransformer, begin, idx);
     }
+
+    compute_dirty_threats(pos, idx);
 
     auto     pieces  = pos.piece_array();
     Bitboard pieceBB = pos.pieces();

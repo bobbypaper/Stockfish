@@ -90,6 +90,8 @@ struct AccumulatorCaches {
 
 struct AccumulatorState: public Accumulator, Dirties {
     PSQFeatureSet::BlockState blockBefore;
+    // The threats changed by the move are only computed when an update needs them
+    bool threatsPending;
 };
 
 class AccumulatorStack {
@@ -109,6 +111,8 @@ class AccumulatorStack {
 
    private:
     [[nodiscard]] AccumulatorState& mut_latest() noexcept;
+
+    void compute_dirty_threats(const Position& pos, usize begin) noexcept;
 
     void evaluate_side(Color                     perspective,
                        const Position&           pos,
