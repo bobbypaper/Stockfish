@@ -86,6 +86,10 @@ void* aligned_large_pages_alloc_with_hint(usize size, bool hugePageHint);
 void* aligned_large_pages_alloc(usize size);
 void  aligned_large_pages_free(void* mem);
 
+// Backs an already written part of a large page allocation with huge pages,
+// where the kernel did not provide them at page fault time.
+void aligned_large_pages_collapse(void* mem, usize size);
+
 bool has_large_pages();
 
 // Frees memory which was placed there with placement new.

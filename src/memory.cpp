@@ -32,6 +32,10 @@
     #include <cstring>
     #include <mutex>
     #include <map>
+
+    #if !defined(MADV_COLLAPSE)
+        #define MADV_COLLAPSE 25
+    #endif
 #endif
 
 #if defined(__APPLE__) || defined(__ANDROID__) || defined(__OpenBSD__) \
@@ -265,4 +269,22 @@ void aligned_large_pages_free(void* mem) {
 }
 
 #endif
+
+void aligned_large_pages_collapse([[maybe_unused]] void* mem, [[maybe_unused]] usize size) {
+#if defined(__linux__) && !defined(__ANDROID__)
+    constexpr std::uintptr_t alignment = 2 * 1024 * 1024;  // 2MB page size assumed
+
+    // Large page allocations start and end on a 2MB boundary, so rounding
+    // the range outwards stays inside the allocation.
+    const auto addr  = reinterpret_cast<std::uintptr_t>(mem);
+    const auto begin = addr & ~(alignment - 1);
+    const auto end   = (addr + size + alignment - 1) & ~(alignment - 1);
+
+    // With transparent huge pages set to never, page faults hand out small
+    // pages only, but a synchronous collapse still works. Where the range is
+    // backed by huge pages already this does nothing.
+    madvise(reinterpret_cast<void*>(begin), end - begin, MADV_COLLAPSE);
+#endif
+}
+
 }  // namespace Stockfish

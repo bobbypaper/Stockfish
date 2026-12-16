@@ -36,6 +36,7 @@
 #include "bitboard.h"
 #include "evaluate.h"
 #include "history.h"
+#include "memory.h"
 #include "misc.h"
 #include "movegen.h"
 #include "movepick.h"
@@ -751,11 +752,15 @@ void Search::Worker::clear() {
     sharedHistory.pawnHistory.clear_range(-1292, numaThreadIdx, numaTotal);
 
     if (numaThreadIdx == 0)
+    {
         for (bool inCheck : {false, true})
             for (StatsType c : {NoCaptures, Captures})
                 for (auto& to : continuationHistory[inCheck][c])
                     for (auto& h : to)
                         h.fill(-553);
+
+        aligned_large_pages_collapse(&continuationHistory, sizeof(continuationHistory));
+    }
 
     ttMoveHistory = -40;
 

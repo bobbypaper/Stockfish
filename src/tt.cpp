@@ -224,6 +224,7 @@ void TranspositionTable::clear(ThreadPool& threads) {
             const usize len    = i + 1 != threadCount ? stride : clusterCount - start;
 
             std::memset(static_cast<void*>(&table[start]), 0, len * sizeof(Cluster));
+            aligned_large_pages_collapse(&table[start], len * sizeof(Cluster));
         });
     }
 

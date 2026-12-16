@@ -102,8 +102,10 @@ struct DynStats {
         assert(start < size);
         usize end = threadIdx + 1 == numaTotal ? size : u64(threadIdx + 1) * size / numaTotal;
 
-        while (start < end)
-            data[start++].fill(value);
+        for (usize i = start; i < end; ++i)
+            data[i].fill(value);
+
+        aligned_large_pages_collapse(&data[start], (end - start) * sizeof(T));
     }
     usize get_size() const { return size; }
     T&    operator[](usize index) {

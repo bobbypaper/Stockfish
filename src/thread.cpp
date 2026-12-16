@@ -99,7 +99,10 @@ void Thread::start_searching() {
 // Clears the histories for the thread worker (usually before a new game)
 void Thread::clear_worker() {
     assert(worker != nullptr);
-    run_custom_job([this]() { worker->clear(); });
+    run_custom_job([this]() {
+        worker->clear();
+        aligned_large_pages_collapse(worker.get(), sizeof(Search::Worker));
+    });
 }
 
 // Blocks on the condition variable until the thread has finished searching
