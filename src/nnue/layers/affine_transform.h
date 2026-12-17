@@ -164,6 +164,15 @@ class AffineTransform {
         inputIndex = block * 32 + ((chunk % 2) * 4 + chunk / 2) * 4 + inputIndex % 4;
     #endif
 #endif
+#if defined(USE_WASM_AFFINE_KERNELS)
+        // The layout that SIMD::wasm_add_dpbusd_epi32() reads
+        if (OutputDimensions > 1)
+        {
+            const IndexType out = i / PaddedInputDimensions;
+            return inputIndex / 4 * OutputDimensions * 4 + out / 4 * 16 + inputIndex % 4 / 2 * 8
+                 + out % 4 * 2 + inputIndex % 2;
+        }
+#endif
         return inputIndex / 4 * OutputDimensions * 4 + i / PaddedInputDimensions * 4
              + inputIndex % 4;
     }
@@ -284,6 +293,11 @@ class AffineTransform {
                 acc[k] = vec_add_32(acc[k], acc[k + NumAccums]);
         #endif
     #endif
+    #if defined(USE_WASM_AFFINE_KERNELS)
+            for (; i < NumChunks; ++i)
+                SIMD::wasm_add_dpbusd_epi32<NumAccums>(acc, load_as<u32>(input + i * sizeof(i32)),
+                                                       &weights[i * OutputDimensions * 4]);
+    #else
             for (; i < NumChunks; ++i)
             {
                 const vec_t in0 = vec_load_32(input + i * sizeof(i32));
@@ -293,6 +307,7 @@ class AffineTransform {
                 UNROLLED_FOR (IndexType k = 0; k < NumAccums; ++k)
                     vec_add_dpbusd_32(acc[k], in0, col0[k]);
             }
+    #endif
 
             vec_t* outptr = reinterpret_cast<vec_t*>(output);
             UNROLLED_FOR (IndexType k = 0; k < NumAccums; ++k)

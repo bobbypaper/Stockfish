@@ -80,8 +80,15 @@ class AffineTransformSparseInput {
     }
 
     static constexpr IndexType get_weight_index_scrambled(IndexType i) {
+#if defined(USE_WASM_AFFINE_KERNELS)
+        // The layout that SIMD::wasm_add_dpbusd_epi32() reads
+        const IndexType out = i / PaddedInputDimensions;
+        return (i / ChunkSize) % (PaddedInputDimensions / ChunkSize) * OutputDimensions * ChunkSize
+             + out / 4 * 16 + i % ChunkSize / 2 * 8 + out % 4 * 2 + i % 2;
+#else
         return (i / ChunkSize) % (PaddedInputDimensions / ChunkSize) * OutputDimensions * ChunkSize
              + i / PaddedInputDimensions * ChunkSize + i % ChunkSize;
+#endif
     }
 
     static constexpr IndexType get_weight_index(IndexType i) {
@@ -350,9 +357,14 @@ class AffineTransformSparseInput {
                 #undef FIX_GCC15_MISOPTIMIZATION
             #endif
 
+            #if defined(USE_WASM_AFFINE_KERNELS)
+                SIMD::wasm_add_dpbusd_epi32<NumAccums>(acc, load_as<u32>(input_addr),
+                                                       reinterpret_cast<const i8*>(col));
+            #else
                 const invec_t in = vec_load_32(input_addr);
                 UNROLLED_FOR (IndexType l = 0; l < NumAccums; ++l)
                     vec_add_dpbusd_32(acc[l], in, col[l]);
+            #endif
             }
         #endif
         }
