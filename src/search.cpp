@@ -121,6 +121,10 @@ int   HeadTT   = getenv("HEAD_TT") ? atoi(getenv("HEAD_TT")) : 0;
 int   HeadApply = getenv("HEAD_APPLY") ? atoi(getenv("HEAD_APPLY")) : 1;
 int   HeadCplx  = getenv("HEAD_CPLX") ? atoi(getenv("HEAD_CPLX")) : 0;
 float HeadK     = getenv("HEAD_K") ? float(atof(getenv("HEAD_K"))) : 1.0f;
+// HEAD_APPLY=2: ss->staticEval stays as in master, the head prediction (times HEAD_K)
+// is added only to the local eval used by the pruning steps.
+// HEAD_TTD: TT-hit nodes get an extra evaluate for the head only from this depth on.
+int   HeadTTD   = getenv("HEAD_TTD") ? atoi(getenv("HEAD_TTD")) : 0;
 
 // Add correctionHistory value to raw staticEval and guarantee evaluation
 // does not hit the tablebase range.
@@ -909,9 +913,12 @@ Value Search::Worker::search(
         if (!is_valid(unadjustedStaticEval))
             unadjustedStaticEval = evaluate(pos), fresh = true;
 
-        headCv         = headPredCv[ss->ply] = head_correction(pos, ss, fresh);
+        headCv         = headPredCv[ss->ply] = head_correction(pos, ss, fresh, depth >= HeadTTD);
         ss->staticEval = eval = to_corrected_static_eval(
-          unadjustedStaticEval, correctionValue + (HeadApply ? headCv : 0));
+          unadjustedStaticEval, correctionValue + (HeadApply == 1 ? headCv : 0));
+        if (HeadApply == 2)
+            eval = to_corrected_static_eval(unadjustedStaticEval,
+                                            correctionValue + int(HeadK * headCv));
 
         // ttValue can be used as a better position evaluation
         if (is_valid(ttData.value)
@@ -923,7 +930,10 @@ Value Search::Worker::search(
         unadjustedStaticEval = evaluate(pos);
         headCv         = headPredCv[ss->ply] = head_correction(pos, ss, true);
         ss->staticEval = eval = to_corrected_static_eval(
-          unadjustedStaticEval, correctionValue + (HeadApply ? headCv : 0));
+          unadjustedStaticEval, correctionValue + (HeadApply == 1 ? headCv : 0));
+        if (HeadApply == 2)
+            eval = to_corrected_static_eval(unadjustedStaticEval,
+                                            correctionValue + int(HeadK * headCv));
 
         // Static evaluation is saved as it was before adjustment by correction history
         ttWriter.write(posKey, VALUE_NONE, ss->ttPv, BOUND_NONE, DEPTH_UNSEARCHED, Move::none(),
@@ -1743,7 +1753,7 @@ moves_loop:  // When in check, search starts here
 
     if (HeadMu > 0 && !ss->inCheck && !excludedMove && !(bestMove && pos.capture(bestMove)))
     {
-        int e = int(bestValue - ss->staticEval) - (HeadApply ? 0 : headPredCv[ss->ply] / 131072);
+        int e = int(bestValue - ss->staticEval) - (HeadApply == 1 ? 0 : headPredCv[ss->ply] / 131072);
         if ((e > 0) == bool(bestMove))
             head_update(ss, e, depth);
     }
@@ -1839,7 +1849,7 @@ Value Search::Worker::qsearch(Position& pos, Stack* ss, Value alpha, Value beta)
 
             ss->staticEval = bestValue = to_corrected_static_eval(
               unadjustedStaticEval,
-              correctionValue + (HeadQs ? head_correction(pos, ss, fresh) : 0));
+              correctionValue + (HeadQs && HeadApply == 1 ? head_correction(pos, ss, fresh) : 0));
 
             // ttValue can be used as a better position evaluation
             if (is_valid(ttData.value) && !is_decisive(ttData.value)
@@ -1851,7 +1861,7 @@ Value Search::Worker::qsearch(Position& pos, Stack* ss, Value alpha, Value beta)
             unadjustedStaticEval = evaluate(pos);
             ss->staticEval = bestValue = to_corrected_static_eval(
               unadjustedStaticEval,
-              correctionValue + (HeadQs ? head_correction(pos, ss, true) : 0));
+              correctionValue + (HeadQs && HeadApply == 1 ? head_correction(pos, ss, true) : 0));
         }
 
         // Stand pat. Return immediately if static value is at least beta
@@ -2008,10 +2018,10 @@ TimePoint Search::Worker::elapsed() const {
 // Evaluate the current position of the game tree, from the point of view of
 // the side to move.
 // Returns the online head correction scaled like correction_value()
-int Search::Worker::head_correction(const Position& pos, Stack* ss, bool evalFresh) {
+int Search::Worker::head_correction(const Position& pos, Stack* ss, bool evalFresh, bool allowTT) {
     if (!evalFresh)
     {
-        if (!HeadTT)
+        if (!HeadTT || !allowTT)
         {
             headNorm[ss->ply] = 0;
             return 0;
