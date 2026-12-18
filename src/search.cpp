@@ -46,7 +46,6 @@
 #include "thread.h"
 #include "timeman.h"
 #include "tt.h"
-#include "tune.h"
 #include "types.h"
 #include "uci.h"
 #include "ucioption.h"
@@ -110,15 +109,18 @@ int correction_value(const Worker& w, const Position& pos, const Stack* const ss
     return 14120 * pcv + 9650 * micv + 12401 * (wnpcv + bnpcv) + cntcv;
 }
 
-// Passive online head: it learns during search but leaves the static eval alone.
-// Its prediction is added to the complexity term used by futility pruning,
-// singular extensions and LMR. Exposed for SPSA tuning.
-int headMu = 100, headK = 128, cplxFut = 187260, cplxSing = 201447, cplxLmr = 25622;
-TUNE(SetRange(0, 300), headMu, SetRange(0, 512), headK);
-TUNE(SetRange(90000, 380000), cplxFut, SetRange(100000, 400000), cplxSing, SetRange(12000, 52000), cplxLmr);
-constexpr int HeadDexp = 1, HeadQs = 0, HeadTT = 0, HeadApply = 0, HeadCplx = 1;
-#define HeadMu (headMu / 1000.0f)
-#define HeadK (headK / 128.0f)
+// Experiment switches, read from the environment so variants can be matched
+// against each other without rebuilding.
+float HeadMu   = getenv("HEAD_MU") ? float(atof(getenv("HEAD_MU"))) : 0.01f;
+int   HeadDexp = getenv("HEAD_DEXP") ? atoi(getenv("HEAD_DEXP")) : 1;
+int   HeadQs   = getenv("HEAD_QS") ? atoi(getenv("HEAD_QS")) : 0;
+int   HeadTT   = getenv("HEAD_TT") ? atoi(getenv("HEAD_TT")) : 0;
+// HEAD_APPLY=0 keeps the static eval untouched (passive head). HEAD_CPLX picks how
+// the head prediction enters the complexity term used by futility, singular and LMR:
+// 0 not at all, 1 |cv| + K * |head|, 2 |cv + K * head|, 3 (1 + K) * |cv| (control without head).
+int   HeadApply = getenv("HEAD_APPLY") ? atoi(getenv("HEAD_APPLY")) : 1;
+int   HeadCplx  = getenv("HEAD_CPLX") ? atoi(getenv("HEAD_CPLX")) : 0;
+float HeadK     = getenv("HEAD_K") ? float(atof(getenv("HEAD_K"))) : 1.0f;
 
 // Add correctionHistory value to raw staticEval and guarantee evaluation
 // does not hit the tablebase range.
@@ -1089,7 +1091,7 @@ Value Search::Worker::search(
 
         Value futilityMargin = futilityMult * depth
                              - (2790 * improving + 316 * opponentWorsening) * futilityMult / 1024
-                             + complexity / cplxFut;
+                             + complexity / 187260;
 
         if (eval - futilityMargin >= beta)
             return (702 * beta + 322 * eval) / 1024;
@@ -1355,7 +1357,7 @@ moves_loop:  // When in check, search starts here
 
             if (value < singularBeta)
             {
-                int corrValAdj   = complexity / cplxSing;
+                int corrValAdj   = complexity / 201447;
                 int doubleMargin = -2 + 191 * PvNode - 161 * !ttCapture - corrValAdj
                                  - 383 * ttMoveHistory / 32768 - (ss->ply > rootDepth) * 37;
                 int tripleMargin = 70 + 267 * PvNode - 198 * !ttCapture + 79 * ss->ttPv - corrValAdj
@@ -1422,7 +1424,7 @@ moves_loop:  // When in check, search starts here
             r += 696;
 
             r -= moveCount * 70;
-            r -= complexity / cplxLmr;
+            r -= complexity / 25622;
 
             // Increase reduction for cut nodes
             if (cutNode)
