@@ -152,6 +152,7 @@ Value Network::evaluate(const Position&    pos,
     NNZInfo<L1> nnzInfo;
 
     const int bucket = layer_stack(pos);
+    g_bucket = bucket;
 
     featureTransformer.transform(pos, accumulatorStack, cache, transformedFeatures, nnzInfo);
     const auto positional = network[bucket].propagate(transformedFeatures, nnzInfo);

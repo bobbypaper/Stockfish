@@ -338,6 +338,14 @@ class Worker {
     CapturePieceToHistory         captureHistory;
     ContinuationCorrectionHistory continuationCorrectionHistory;
 
+    // Online output head: a linear correction over the inputs of the last
+    // NNUE layer, trained during search on (search value - static eval).
+    float headW[129];
+    u8    headFeat[MAX_PLY + 10][128];
+    float headNorm[MAX_PLY + 10];
+    int   head_correction(const Position& pos, Stack* ss, bool evalFresh);
+    void  head_update(Stack* ss, int error, Depth depth);
+
     TTMoveHistory    ttMoveHistory;
     SharedHistories& sharedHistory;
     ContinuationHistory (&continuationHistory)[2][2];

@@ -109,6 +109,13 @@ int correction_value(const Worker& w, const Position& pos, const Stack* const ss
     return 14120 * pcv + 9650 * micv + 12401 * (wnpcv + bnpcv) + cntcv;
 }
 
+// Experiment switches, read from the environment so variants can be matched
+// against each other without rebuilding.
+float HeadMu   = getenv("HEAD_MU") ? float(atof(getenv("HEAD_MU"))) : 0.01f;
+int   HeadDexp = getenv("HEAD_DEXP") ? atoi(getenv("HEAD_DEXP")) : 1;
+int   HeadQs   = getenv("HEAD_QS") ? atoi(getenv("HEAD_QS")) : 0;
+int   HeadTT   = getenv("HEAD_TT") ? atoi(getenv("HEAD_TT")) : 0;
+
 // Add correctionHistory value to raw staticEval and guarantee evaluation
 // does not hit the tablebase range.
 Value to_corrected_static_eval(const Value v, const int cv) {
@@ -742,6 +749,8 @@ void Search::Worker::undo_null_move(Position& pos) { pos.undo_null_move(); }
 
 // Reset histories, usually before a new game
 void Search::Worker::clear() {
+    std::fill(std::begin(headW), std::end(headW), 0.f);
+    std::fill(std::begin(headNorm), std::end(headNorm), 0.f);
     mainHistory.fill(-5);
     captureHistory.fill(-731);
 
@@ -886,10 +895,12 @@ Value Search::Worker::search(
     {
         // Never assume anything about values stored in TT
         unadjustedStaticEval = ttData.eval;
+        bool fresh           = false;
         if (!is_valid(unadjustedStaticEval))
-            unadjustedStaticEval = evaluate(pos);
+            unadjustedStaticEval = evaluate(pos), fresh = true;
 
-        ss->staticEval = eval = to_corrected_static_eval(unadjustedStaticEval, correctionValue);
+        ss->staticEval = eval = to_corrected_static_eval(
+          unadjustedStaticEval, correctionValue + head_correction(pos, ss, fresh));
 
         // ttValue can be used as a better position evaluation
         if (is_valid(ttData.value)
@@ -899,7 +910,8 @@ Value Search::Worker::search(
     else
     {
         unadjustedStaticEval = evaluate(pos);
-        ss->staticEval = eval = to_corrected_static_eval(unadjustedStaticEval, correctionValue);
+        ss->staticEval = eval = to_corrected_static_eval(
+          unadjustedStaticEval, correctionValue + head_correction(pos, ss, true));
 
         // Static evaluation is saved as it was before adjustment by correction history
         ttWriter.write(posKey, VALUE_NONE, ss->ttPv, BOUND_NONE, DEPTH_UNSEARCHED, Move::none(),
@@ -1710,6 +1722,8 @@ moves_loop:  // When in check, search starts here
           std::clamp(int(bestValue - ss->staticEval) * depth * (bestMove ? 12 : 19) / 128,
                      -CORRECTION_HISTORY_LIMIT / 4, CORRECTION_HISTORY_LIMIT / 4);
         update_correction_history(pos, ss, *this, 1057 * bonus / 1024);
+        if (!excludedMove && HeadMu > 0)
+            head_update(ss, int(bestValue - ss->staticEval), depth);
     }
 
     // The search is now complete
@@ -1797,11 +1811,13 @@ Value Search::Worker::qsearch(Position& pos, Stack* ss, Value alpha, Value beta)
             // Never assume anything about values stored in TT
             unadjustedStaticEval = ttData.eval;
 
+            bool fresh = false;
             if (!is_valid(unadjustedStaticEval))
-                unadjustedStaticEval = evaluate(pos);
+                unadjustedStaticEval = evaluate(pos), fresh = true;
 
-            ss->staticEval = bestValue =
-              to_corrected_static_eval(unadjustedStaticEval, correctionValue);
+            ss->staticEval = bestValue = to_corrected_static_eval(
+              unadjustedStaticEval,
+              correctionValue + (HeadQs ? head_correction(pos, ss, fresh) : 0));
 
             // ttValue can be used as a better position evaluation
             if (is_valid(ttData.value) && !is_decisive(ttData.value)
@@ -1811,8 +1827,9 @@ Value Search::Worker::qsearch(Position& pos, Stack* ss, Value alpha, Value beta)
         else
         {
             unadjustedStaticEval = evaluate(pos);
-            ss->staticEval       = bestValue =
-              to_corrected_static_eval(unadjustedStaticEval, correctionValue);
+            ss->staticEval = bestValue = to_corrected_static_eval(
+              unadjustedStaticEval,
+              correctionValue + (HeadQs ? head_correction(pos, ss, true) : 0));
         }
 
         // Stand pat. Return immediately if static value is at least beta
@@ -1968,6 +1985,41 @@ TimePoint Search::Worker::elapsed() const {
 
 // Evaluate the current position of the game tree, from the point of view of
 // the side to move.
+// Returns the online head correction scaled like correction_value()
+int Search::Worker::head_correction(const Position& pos, Stack* ss, bool evalFresh) {
+    if (!evalFresh)
+    {
+        if (!HeadTT)
+        {
+            headNorm[ss->ply] = 0;
+            return 0;
+        }
+        evaluate(pos);
+    }
+    u8* x = headFeat[ss->ply];
+    std::memcpy(x, Eval::NNUE::g_feat, 128);
+    float d = 0, n = 0;
+    for (int i = 0; i < 128; i++)
+    {
+        d += headW[i] * x[i];
+        n += float(x[i]) * x[i];
+    }
+    headNorm[ss->ply] = 1 + n / (127.f * 127.f);
+    d                 = headW[128] + d / 127.f;
+    return int(std::clamp(d, -300.f, 300.f) * 131072);
+}
+
+void Search::Worker::head_update(Stack* ss, int error, Depth depth) {
+    if (headNorm[ss->ply] == 0)
+        return;
+    float lr = HeadMu / 16 * (HeadDexp ? std::min(depth, 16) : 1);
+    float k  = lr * std::clamp(error, -256, 256) / headNorm[ss->ply];
+    const u8* x = headFeat[ss->ply];
+    for (int i = 0; i < 128; i++)
+        headW[i] += k * x[i] / 127.f;
+    headW[128] += k;
+}
+
 Value Search::Worker::evaluate(const Position& pos) {
     return Eval::evaluate(network[numaAccessToken], pos, accumulatorStack, refreshTable);
 }

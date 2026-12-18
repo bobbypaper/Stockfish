@@ -36,6 +36,9 @@
 
 namespace Stockfish::Eval::NNUE {
 
+inline thread_local unsigned char g_feat[128];
+inline thread_local int g_bucket;
+
 // Input features used in evaluation function
 using ThreatFeatureSet = Features::FullThreats;
 using PairFeatureSet   = Features::PP_3Wide;
@@ -116,6 +119,7 @@ struct NetworkArchitecture {
         ac_1.propagate(buffer.fc_1_out, buffer.concat_buffer + FC_0_OUTPUTS * 2 + FC_1_OUTPUTS);
 #endif
 
+        std::memcpy(g_feat, buffer.concat_buffer, 128);
         fc_2.propagate(buffer.concat_buffer, buffer.fc_2_out);
 
         static_assert(FC_0_OUTPUTS >= 2);
