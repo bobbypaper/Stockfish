@@ -343,6 +343,7 @@ class Worker {
     float headW[129];
     u8    headFeat[MAX_PLY + 10][128];
     float headNorm[MAX_PLY + 10];
+    int   headPredCv[MAX_PLY + 10];
     int   head_correction(const Position& pos, Stack* ss, bool evalFresh);
     void  head_update(Stack* ss, int error, Depth depth);
 

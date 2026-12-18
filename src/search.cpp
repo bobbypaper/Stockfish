@@ -115,6 +115,12 @@ float HeadMu   = getenv("HEAD_MU") ? float(atof(getenv("HEAD_MU"))) : 0.01f;
 int   HeadDexp = getenv("HEAD_DEXP") ? atoi(getenv("HEAD_DEXP")) : 1;
 int   HeadQs   = getenv("HEAD_QS") ? atoi(getenv("HEAD_QS")) : 0;
 int   HeadTT   = getenv("HEAD_TT") ? atoi(getenv("HEAD_TT")) : 0;
+// HEAD_APPLY=0 keeps the static eval untouched (passive head). HEAD_CPLX picks how
+// the head prediction enters the complexity term used by futility, singular and LMR:
+// 0 not at all, 1 |cv| + K * |head|, 2 |cv + K * head|, 3 (1 + K) * |cv| (control without head).
+int   HeadApply = getenv("HEAD_APPLY") ? atoi(getenv("HEAD_APPLY")) : 1;
+int   HeadCplx  = getenv("HEAD_CPLX") ? atoi(getenv("HEAD_CPLX")) : 0;
+float HeadK     = getenv("HEAD_K") ? float(atof(getenv("HEAD_K"))) : 1.0f;
 
 // Add correctionHistory value to raw staticEval and guarantee evaluation
 // does not hit the tablebase range.
@@ -869,6 +875,7 @@ Value Search::Worker::search(
     (ss + 1)->priorNMPFailHigh = 0;
 
     const auto correctionValue = correction_value(*this, pos, ss);
+    int        headCv          = 0;
 
     // Step 4. Transposition table lookup
     excludedMove                   = ss->excludedMove;
@@ -890,7 +897,10 @@ Value Search::Worker::search(
     if (ss->inCheck)
         ss->staticEval = eval = (ss - 2)->staticEval;
     else if (excludedMove)
+    {
         unadjustedStaticEval = eval = ss->staticEval;
+        headCv                      = headPredCv[ss->ply];
+    }
     else if (ss->ttHit)
     {
         // Never assume anything about values stored in TT
@@ -899,8 +909,9 @@ Value Search::Worker::search(
         if (!is_valid(unadjustedStaticEval))
             unadjustedStaticEval = evaluate(pos), fresh = true;
 
+        headCv         = headPredCv[ss->ply] = head_correction(pos, ss, fresh);
         ss->staticEval = eval = to_corrected_static_eval(
-          unadjustedStaticEval, correctionValue + head_correction(pos, ss, fresh));
+          unadjustedStaticEval, correctionValue + (HeadApply ? headCv : 0));
 
         // ttValue can be used as a better position evaluation
         if (is_valid(ttData.value)
@@ -910,13 +921,19 @@ Value Search::Worker::search(
     else
     {
         unadjustedStaticEval = evaluate(pos);
+        headCv         = headPredCv[ss->ply] = head_correction(pos, ss, true);
         ss->staticEval = eval = to_corrected_static_eval(
-          unadjustedStaticEval, correctionValue + head_correction(pos, ss, true));
+          unadjustedStaticEval, correctionValue + (HeadApply ? headCv : 0));
 
         // Static evaluation is saved as it was before adjustment by correction history
         ttWriter.write(posKey, VALUE_NONE, ss->ttPv, BOUND_NONE, DEPTH_UNSEARCHED, Move::none(),
                        unadjustedStaticEval, tt.generation());
     }
+
+    const int complexity = HeadCplx == 1 ? std::abs(correctionValue) + int(HeadK * std::abs(headCv))
+                         : HeadCplx == 2 ? std::abs(correctionValue + int(HeadK * headCv))
+                         : HeadCplx == 3 ? int((1 + HeadK) * std::abs(correctionValue))
+                                         : std::abs(correctionValue);
 
     // Set up the improving flag, which is true if current static evaluation is
     // bigger than the previous static evaluation at our turn (if we were in
@@ -1074,7 +1091,7 @@ Value Search::Worker::search(
 
         Value futilityMargin = futilityMult * depth
                              - (2790 * improving + 316 * opponentWorsening) * futilityMult / 1024
-                             + std::abs(correctionValue) / 187260;
+                             + complexity / 187260;
 
         if (eval - futilityMargin >= beta)
             return (702 * beta + 322 * eval) / 1024;
@@ -1340,7 +1357,7 @@ moves_loop:  // When in check, search starts here
 
             if (value < singularBeta)
             {
-                int corrValAdj   = std::abs(correctionValue) / 201447;
+                int corrValAdj   = complexity / 201447;
                 int doubleMargin = -2 + 191 * PvNode - 161 * !ttCapture - corrValAdj
                                  - 383 * ttMoveHistory / 32768 - (ss->ply > rootDepth) * 37;
                 int tripleMargin = 70 + 267 * PvNode - 198 * !ttCapture + 79 * ss->ttPv - corrValAdj
@@ -1407,7 +1424,7 @@ moves_loop:  // When in check, search starts here
             r += 696;
 
             r -= moveCount * 70;
-            r -= std::abs(correctionValue) / 25622;
+            r -= complexity / 25622;
 
             // Increase reduction for cut nodes
             if (cutNode)
@@ -1722,8 +1739,13 @@ moves_loop:  // When in check, search starts here
           std::clamp(int(bestValue - ss->staticEval) * depth * (bestMove ? 12 : 19) / 128,
                      -CORRECTION_HISTORY_LIMIT / 4, CORRECTION_HISTORY_LIMIT / 4);
         update_correction_history(pos, ss, *this, 1057 * bonus / 1024);
-        if (!excludedMove && HeadMu > 0)
-            head_update(ss, int(bestValue - ss->staticEval), depth);
+    }
+
+    if (HeadMu > 0 && !ss->inCheck && !excludedMove && !(bestMove && pos.capture(bestMove)))
+    {
+        int e = int(bestValue - ss->staticEval) - (HeadApply ? 0 : headPredCv[ss->ply] / 131072);
+        if ((e > 0) == bool(bestMove))
+            head_update(ss, e, depth);
     }
 
     // The search is now complete
