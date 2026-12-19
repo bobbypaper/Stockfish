@@ -338,6 +338,9 @@ class Worker {
     CapturePieceToHistory         captureHistory;
     ContinuationCorrectionHistory continuationCorrectionHistory;
 
+    // Best move of the last completed iteration, read by the main thread
+    std::atomic<u16> iterationBestMove{0};
+
     TTMoveHistory    ttMoveHistory;
     SharedHistories& sharedHistory;
     ContinuationHistory (&continuationHistory)[2][2];

@@ -282,6 +282,8 @@ bool Search::Worker::iterative_deepening() {
 
     SearchManager* mainThread = (is_mainthread() ? main_manager() : nullptr);
 
+    iterationBestMove.store(0, std::memory_order_relaxed);
+
     PVMoves pv;
 
     RootPVMoves lastBestMovePV;
@@ -551,6 +553,10 @@ bool Search::Worker::iterative_deepening() {
             if (lastBestMovePV.empty() || lastBestMovePV[0] != rootMoves[0].pv[0])
                 lastBestMoveDepth = rootDepth;
 
+            // Publish this thread's best move, so that the main thread can
+            // see how many threads agree with its own choice.
+            iterationBestMove.store(rootMoves[0].pv[0].raw(), std::memory_order_relaxed);
+
             // Do not replace (shorter) mate scores from a previous iteration
             if (!forgottenMate)
             {
@@ -629,8 +635,22 @@ bool Search::Worker::iterative_deepening() {
             double highBestMoveEffort = std::clamp(
               interpolate(i64(nodesEffort), i64(75800), i64(104510), 0.969, 0.714), 0.693, 0.838);
 
+            // Spend more time when the helper threads prefer a different best move
+            // than the main thread: the extra search pays off most in those positions.
+            double threadDisagreement = 1.0;
+            if (threads.size() > 1)
+            {
+                int disagreeing = 0;
+                for (auto&& th : threads)
+                {
+                    const u16 m = th->worker->iterationBestMove.load(std::memory_order_relaxed);
+                    disagreeing += m && m != rootMoves[0].pv[0].raw();
+                }
+                threadDisagreement = 0.8 + 1.2 * disagreeing / double(threads.size() - 1);
+            }
+
             double totalTime = mainThread->tm.optimum() * fallingEval * reduction
-                             * bestMoveInstability * highBestMoveEffort;
+                             * bestMoveInstability * highBestMoveEffort * threadDisagreement;
 
             if (rootMoves.size() == 1)
                 // Cap used time to 0.5s for a better viewer experience
