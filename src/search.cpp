@@ -554,7 +554,8 @@ bool Search::Worker::iterative_deepening() {
                 lastBestMoveDepth = rootDepth;
 
             // Publish this thread's best move, so that the main thread can
-            // see how many threads agree with its own choice.
+            // see how much the threads agree with its own choice.
+            iterationScore.store(int(rootMoves[0].score), std::memory_order_relaxed);
             iterationBestMove.store(rootMoves[0].pv[0].raw(), std::memory_order_relaxed);
 
             // Do not replace (shorter) mate scores from a previous iteration
@@ -635,18 +636,26 @@ bool Search::Worker::iterative_deepening() {
             double highBestMoveEffort = std::clamp(
               interpolate(i64(nodesEffort), i64(75800), i64(104510), 0.969, 0.714), 0.693, 0.838);
 
-            // Spend more time when the helper threads prefer a different best move
-            // than the main thread: the extra search pays off most in those positions.
+            // Spend more time when the helper threads disagree with the main thread,
+            // either on the best move or on its score: the extra search pays off
+            // most in those positions. Spend less when all threads agree.
             double threadDisagreement = 1.0;
             if (threads.size() > 1)
             {
-                int disagreeing = 0;
+                int disagreeing = 0, scoreSpread = 0;
                 for (auto&& th : threads)
                 {
                     const u16 m = th->worker->iterationBestMove.load(std::memory_order_relaxed);
-                    disagreeing += m && m != rootMoves[0].pv[0].raw();
+                    if (!m)
+                        continue;
+                    disagreeing += m != rootMoves[0].pv[0].raw();
+                    scoreSpread += std::abs(
+                      th->worker->iterationScore.load(std::memory_order_relaxed)
+                      - int(rootMoves[0].score));
                 }
-                threadDisagreement = 0.8 + 1.2 * disagreeing / double(threads.size() - 1);
+                const double helpers = double(threads.size() - 1);
+                threadDisagreement = (0.8 + 1.2 * disagreeing / helpers)
+                                   * (0.826 + 0.01 * std::min(scoreSpread / helpers, 60.0));
             }
 
             double totalTime = mainThread->tm.optimum() * fallingEval * reduction
