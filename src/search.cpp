@@ -596,7 +596,7 @@ bool Search::Worker::iterative_deepening() {
             // If the best move has received only a small share of the nodes, the
             // search has not settled on it yet, so spend more time
             double lowBestMoveEffort =
-              0.80 + 2.5 * std::max(0.0, 1.0 - double(nodesEffort) / 40000.0);
+              0.88 + 3.0 * std::max(0.0, 1.0 - double(nodesEffort) / 30000.0);
 
             double totalTime = mainThread->tm.optimum() * fallingEval * reduction
                              * bestMoveInstability * highBestMoveEffort * lowBestMoveEffort;
