@@ -593,8 +593,13 @@ bool Search::Worker::iterative_deepening() {
             double highBestMoveEffort = std::clamp(
               interpolate(i64(nodesEffort), i64(75800), i64(104510), 0.969, 0.714), 0.693, 0.838);
 
+            // If the best move has received only a small share of the nodes, the
+            // search has not settled on it yet, so spend more time
+            double lowBestMoveEffort =
+              0.80 + 2.5 * std::max(0.0, 1.0 - double(nodesEffort) / 40000.0);
+
             double totalTime = mainThread->tm.optimum() * fallingEval * reduction
-                             * bestMoveInstability * highBestMoveEffort;
+                             * bestMoveInstability * highBestMoveEffort * lowBestMoveEffort;
 
             if (rootMoves.size() == 1)
                 // Cap used time to 0.5s for a better viewer experience
