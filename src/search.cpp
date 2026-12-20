@@ -357,10 +357,8 @@ bool Search::Worker::iterative_deepening() {
     PVMoves pv;
 
     RootPVMoves lastBestMovePV;
-    Depth       lastBestMoveDepth = 0;
     Value       lastBestMoveScore = -VALUE_INFINITE;
 
-    double timeReduction = 1, totBestMoveChanges = 0;
     int    iterIdx = 0;
 
     // Allocate stack with extra size to allow access from (ss - 7) to (ss + 2):
@@ -512,9 +510,6 @@ bool Search::Worker::iterative_deepening() {
 
         if (!threads.stop)
         {
-            if (lastBestMovePV.empty() || lastBestMovePV[0] != rootMoves[0].pv[0])
-                lastBestMoveDepth = rootDepth;
-
             // Do not replace (shorter) mate scores from a previous iteration
             if (!forgottenMate)
             {
@@ -572,29 +567,11 @@ bool Search::Worker::iterative_deepening() {
               / 100.0;
             fallingEval = std::clamp(fallingEval, 0.576, 1.728);
 
-            // If the bestMove is stable over several iterations, reduce time accordingly
-            timeReduction = std::clamp(
-              interpolate(double(rootDepth - lastBestMoveDepth), 4.96, 18.79, 0.639, 1.712), 0.629,
-              1.544);
+            // The smaller the share of nodes spent on the best move, the less
+            // the search has settled on it, so spend more time
+            double bestMoveEffort = 5.2 * std::exp(-1.9 * double(nodesEffort) / 100000.0);
 
-            double reduction =
-              (1.468 + mainThread->previousTimeReduction) / (2.284 * timeReduction);
-
-            // Age out and update PV variability metric
-            totBestMoveChanges /= 2;
-            for (auto&& th : threads)
-            {
-                totBestMoveChanges += th->worker->bestMoveChanges;
-                th->worker->bestMoveChanges = 0;
-            }
-
-            double bestMoveInstability = 1.077 + 2.229 * totBestMoveChanges / threads.size();
-
-            double highBestMoveEffort = std::clamp(
-              interpolate(i64(nodesEffort), i64(75800), i64(104510), 0.969, 0.714), 0.693, 0.838);
-
-            double totalTime = mainThread->tm.optimum() * fallingEval * reduction
-                             * bestMoveInstability * highBestMoveEffort;
+            double totalTime = mainThread->tm.optimum() * fallingEval * bestMoveEffort;
 
             if (rootMoves.size() == 1)
                 // Cap used time to 0.5s for a better viewer experience
@@ -624,8 +601,6 @@ bool Search::Worker::iterative_deepening() {
 
     if (!mainThread)
         return false;
-
-    mainThread->previousTimeReduction = timeReduction;
 
     // If the skill level is enabled, swap the best PV line with the sub-optimal one
     if (skill.enabled())
@@ -1524,11 +1499,6 @@ moves_loop:  // When in check, search starts here
                 assert((ss + 1)->pv);
                 rm.update_pv(value, alpha, beta, selDepth, *(ss + 1)->pv);
 
-                // We record how often the best move has been changed in each iteration.
-                // This information is used for time management. In MultiPV mode,
-                // we must take care to only do this for the first PV line.
-                if (moveCount > 1 && !pvIdx)
-                    ++bestMoveChanges;
             }
             else
                 // All other moves but the PV are set to the lowest value: this

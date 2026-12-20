@@ -307,7 +307,6 @@ class SearchManager {
     std::atomic_bool          ponder;
 
     std::array<Value, 4> iterValue;
-    double               previousTimeReduction;
     Value                bestPreviousScore;
     Value                bestPreviousAverageScore;
     bool                 stopOnPonderhit;
@@ -380,7 +379,7 @@ class Worker {
     LimitsType limits;
 
     usize              pvIdx, pvLast;
-    RelaxedAtomic<u64> nodes, tbHits, bestMoveChanges;
+    RelaxedAtomic<u64> nodes, tbHits;
     int                selDepth, nmpMinPly;
 
     Position  rootPos;
