@@ -96,17 +96,20 @@ static constexpr Piece Pieces[] = {W_PAWN, W_KNIGHT, W_BISHOP, W_ROOK, W_QUEEN, 
                                    B_PAWN, B_KNIGHT, B_BISHOP, B_ROOK, B_QUEEN, B_KING};
 
 // Pack pieces into nibbles: lower half of the board to even nibbles, upper half to odd nibbles
-inline std::array<u8, 32> pack_pieces(const std::array<Piece, SQUARE_NB>& arr) {
-    std::array<u8, 32> p;
-    for (int k = 0; k < 32; k += 8)
+// The result is written straight to its destination: returned by value, it would
+// be read back from the stack with one 32-byte load right after four 8-byte stores,
+// which cannot be forwarded from the store buffer and stalls every do_move().
+inline void pack_pieces(const std::array<Piece, SQUARE_NB>& arr, std::array<u8, 32>& p) {
+    u64 packed[4];
+    for (int k = 0; k < 4; ++k)
     {
         u64 a, b;
-        memcpy(&a, &arr[k], 8);
-        memcpy(&b, &arr[k + 32], 8);
-        a |= b << 4;
-        memcpy(&p[k], &a, 8);
+        memcpy(&a, &arr[8 * k], 8);
+        memcpy(&b, &arr[8 * k + 32], 8);
+        packed[k] = a | (b << 4);
     }
-    return p;
+    for (int k = 0; k < 4; ++k)
+        memcpy(&p[8 * k], &packed[k], 8);
 }
 
 inline void swap_nibble(std::array<u8, 32>& p, Square s1, Square s2) {
@@ -629,7 +632,7 @@ void Position::set_state() const {
     st->key ^= Zobrist::castling[st->castlingRights];
     st->materialKey = compute_material_key();
 
-    st->piecePlacement = pack_pieces(board);
+    pack_pieces(board, st->piecePlacement);
 }
 
 Key Position::compute_material_key() const {
@@ -1104,7 +1107,7 @@ void Position::do_move(Move m, bool givesCheck, Dirties& dirties, const SharedHi
     // Update king attacks used for fast check detection
     set_extra_bitboards();
 
-    st->piecePlacement = pack_pieces(board);
+    pack_pieces(board, st->piecePlacement);
 
     // Calculate the repetition info. It is the ply distance from the previous
     // occurrence of the same position, negative in the 3-fold case, or zero
