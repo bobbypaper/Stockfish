@@ -117,7 +117,6 @@ int correction_value(const Worker& w, const Position& pos, const Stack* const ss
       m.is_ok()
           ? 8335 * (*(ss - 2)->continuationCorrectionHistory)[pos.piece_on(m.to_sq())][m.to_sq()]
             + 8337 * (*(ss - 4)->continuationCorrectionHistory)[pos.piece_on(m.to_sq())][m.to_sq()]
-            + 6237 * (*(ss - 6)->continuationCorrectionHistory)[pos.piece_on(m.to_sq())][m.to_sq()]
           : 76511;
 
     return 14120 * pcv + 9650 * micv + 12401 * (wnpcv + bnpcv) + cntcv;
@@ -154,7 +153,6 @@ void update_correction_history(const Position& pos,
         const Piece  pc = pos.piece_on(to);
         (*(ss - 2)->continuationCorrectionHistory)[pc][to] << bonus * 124 / 128;
         (*(ss - 4)->continuationCorrectionHistory)[pc][to] << bonus * 70 / 128;
-        (*(ss - 6)->continuationCorrectionHistory)[pc][to] << bonus * 32 / 128;
     }
 }
 
@@ -776,7 +774,6 @@ void Search::Worker::do_move(
 
     prefetch(&(*(&ss - 1)->continuationCorrectionHistory)[pc][to]);
     prefetch(&(*(&ss - 3)->continuationCorrectionHistory)[pc][to]);
-    prefetch(&(*(&ss - 5)->continuationCorrectionHistory)[pc][to]);
 
     if (capture)
         ss.captureEntry = &capture_entry(captureHistory, pos, move, pos.threats_by(ALL_PIECES));
