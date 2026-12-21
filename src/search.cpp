@@ -1432,7 +1432,6 @@ moves_loop:  // When in check, search starts here
             // Base reduction offset to compensate for other tweaks
             r += 696;
 
-            r -= moveCount * 70;
             r -= std::abs(correctionValue) / 25622;
 
             // Increase reduction for cut nodes
